@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """
-Nvidia NIM ↔ Claude Code proxy.
+OpenAI-compatible ↔ Claude Code proxy.
 
-Translates Anthropic Messages API → OpenAI Chat Completions (Nvidia NIM),
-and maps responses back so Claude Code CLI works transparently.
+Translates Anthropic Messages API → OpenAI Chat Completions and back,
+so Claude Code CLI can use any OpenAI-compatible provider.
+
+Supported providers (set LLM_BASE_URL + LLM_API_KEY):
+  Nvidia NIM  https://integrate.api.nvidia.com/v1
+  Groq        https://api.groq.com/openai/v1        (~500 tok/s free)
+  Cerebras    https://api.cerebras.ai/v1             (~1800 tok/s free)
+  Together    https://api.together.xyz/v1
 
 Usage:
     ANTHROPIC_BASE_URL=http://127.0.0.1:8082
@@ -28,16 +34,26 @@ load_dotenv()
 
 # ─── Config ────────────────────────────────────────────────────────────────────
 
-NVIDIA_API_KEY: str = os.environ.get("NVIDIA_API_KEY", "")
-NVIDIA_BASE_URL: str = os.environ.get("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
+# Provider-agnostic names (preferred); NVIDIA_* kept for backward compatibility.
+LLM_API_KEY: str = (
+    os.environ.get("LLM_API_KEY")
+    or os.environ.get("NVIDIA_API_KEY")
+    or ""
+)
+LLM_BASE_URL: str = (
+    os.environ.get("LLM_BASE_URL")
+    or os.environ.get("NVIDIA_BASE_URL")
+    or "https://integrate.api.nvidia.com/v1"
+)
+
 PORT: int = int(os.environ.get("PORT", "8082"))
 LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO").upper()
 MAX_RETRIES: int = int(os.environ.get("MAX_RETRIES", "3"))
 
-_MODEL_DEFAULT = os.environ.get("MODEL_DEFAULT", "qwen/qwen3.5-397b-a17b")
+_MODEL_DEFAULT = os.environ.get("MODEL_DEFAULT", "meta/llama-3.3-70b-instruct")
 _MODEL_FAST    = os.environ.get("MODEL_FAST",    "meta/llama-3.3-70b-instruct")
-_MODEL_SMART   = os.environ.get("MODEL_SMART",   "nvidia/llama-3.1-nemotron-ultra-253b-v1")
-_MODEL_REASON  = os.environ.get("MODEL_REASON",  "nvidia/llama-3.1-nemotron-ultra-253b-v1")
+_MODEL_SMART   = os.environ.get("MODEL_SMART",   "meta/llama-3.3-70b-instruct")
+_MODEL_REASON  = os.environ.get("MODEL_REASON",  "meta/llama-3.3-70b-instruct")
 
 # Every Claude model name → NIM model ID
 MODEL_MAP: dict[str, str] = {
@@ -69,11 +85,11 @@ _client: httpx.AsyncClient | None = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _client
-    if not NVIDIA_API_KEY:
+    if not LLM_API_KEY:
         log.error(
-            "NVIDIA_API_KEY is not set.\n"
+            "LLM_API_KEY (or NVIDIA_API_KEY) is not set.\n"
             "  1. Copy .env.example to .env\n"
-            "  2. Add your key from https://build.nvidia.com\n"
+            "  2. Set LLM_API_KEY to your provider's API key\n"
             "  3. Re-run ./start.sh"
         )
         raise SystemExit(1)
@@ -97,7 +113,7 @@ async def lifespan(app: FastAPI):
     await _client.aclose()
 
 
-app = FastAPI(lifespan=lifespan, title="Nvidia NIM ↔ Claude Code Proxy")
+app = FastAPI(lifespan=lifespan, title="LLM ↔ Claude Code Proxy")
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────────────
@@ -459,11 +475,11 @@ class StreamTranslator:
 
 # ─── HTTP request to Nvidia NIM ────────────────────────────────────────────────
 
-_NIM_HEADERS = {"Content-Type": "application/json"}
+_BASE_HEADERS = {"Content-Type": "application/json"}
 
 
-def _nim_headers() -> dict[str, str]:
-    return {**_NIM_HEADERS, "Authorization": f"Bearer {NVIDIA_API_KEY}"}
+def _auth_headers() -> dict[str, str]:
+    return {**_BASE_HEADERS, "Authorization": f"Bearer {LLM_API_KEY}"}
 
 
 # ─── Endpoints ──────────────────────────────────────────────────────────────────
@@ -515,11 +531,11 @@ async def messages_endpoint(request: Request):
 # ─── Non-streaming handler ──────────────────────────────────────────────────────
 
 async def _do_request(oai_req: dict, original_model: str) -> JSONResponse:
-    url = f"{NVIDIA_BASE_URL}/chat/completions"
+    url = f"{LLM_BASE_URL}/chat/completions"
 
     for attempt in range(MAX_RETRIES):
         try:
-            resp = await _client.post(url, json=oai_req, headers=_nim_headers())
+            resp = await _client.post(url, json=oai_req, headers=_auth_headers())
         except httpx.TimeoutException:
             if attempt < MAX_RETRIES - 1:
                 await _backoff(attempt)
@@ -554,11 +570,11 @@ async def _do_request(oai_req: dict, original_model: str) -> JSONResponse:
 
 async def _do_stream(oai_req: dict, original_model: str) -> AsyncIterator[bytes]:
     msg_id = f"msg_{uuid.uuid4().hex[:24]}"
-    url = f"{NVIDIA_BASE_URL}/chat/completions"
+    url = f"{LLM_BASE_URL}/chat/completions"
 
     for attempt in range(MAX_RETRIES):
         try:
-            async with _client.stream("POST", url, json=oai_req, headers=_nim_headers()) as resp:
+            async with _client.stream("POST", url, json=oai_req, headers=_auth_headers()) as resp:
 
                 if resp.status_code == 429 and attempt < MAX_RETRIES - 1:
                     wait = float(resp.headers.get("Retry-After", 2 ** attempt))

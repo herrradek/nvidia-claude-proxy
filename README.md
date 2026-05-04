@@ -1,8 +1,22 @@
-# Nvidia NIM ↔ Claude Code Proxy
+# Claude Code Proxy
 
-Run [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) for free using [Nvidia NIM](https://build.nvidia.com) models.
+Run [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) for free using open-weight models via any OpenAI-compatible provider.
 
-A minimal, fast local proxy that translates Anthropic Messages API ↔ OpenAI Chat Completions (which Nvidia NIM uses). No bloat — just the proxy.
+A minimal local proxy (~400 lines) that translates Anthropic Messages API ↔ OpenAI Chat Completions. No bloat, no Discord bots, no voice — just the proxy.
+
+---
+
+## Speed: Pick Your Provider
+
+| Provider | Speed (free) | Rate limit | Tool calling | Free key |
+|---|---|---|---|---|
+| **Cerebras** | ~1800 tok/s | 1M tok/day | ✓ llama-3.3-70b | [cloud.cerebras.ai](https://cloud.cerebras.ai) |
+| **Groq** | ~500 tok/s | 6k TPM / 1k RPD | ✓ llama-3.3-70b-versatile | [console.groq.com](https://console.groq.com) |
+| Nvidia NIM | ~30–100 tok/s | none stated | ✓ llama-3.3-70b | [build.nvidia.com](https://build.nvidia.com) |
+
+**Recommendation:** Start with Cerebras — fastest inference, generous free quota.
+
+> **Important:** Not all models support tool calling, which Claude Code requires for every file/bash operation. Tested working: `llama-3.3-70b` on all three providers.
 
 ---
 
@@ -11,11 +25,8 @@ A minimal, fast local proxy that translates Anthropic Messages API ↔ OpenAI Ch
 ```bash
 git clone https://github.com/herrradek/nvidia-claude-proxy
 cd nvidia-claude-proxy
-
-# Edit .env with your Nvidia API key (free at https://build.nvidia.com)
 cp .env.example .env
-nano .env   # set NVIDIA_API_KEY
-
+nano .env   # choose a provider and set LLM_API_KEY
 ./start.sh
 ```
 
@@ -27,7 +38,39 @@ export ANTHROPIC_API_KEY=fake-key
 claude
 ```
 
-That's it.
+---
+
+## Provider Configuration
+
+### Cerebras (fastest)
+
+```env
+LLM_API_KEY=csk-your-key
+LLM_BASE_URL=https://api.cerebras.ai/v1
+MODEL_DEFAULT=llama-3.3-70b
+MODEL_FAST=llama3.1-8b
+MODEL_SMART=llama-3.3-70b
+```
+
+### Groq
+
+```env
+LLM_API_KEY=gsk_your-key
+LLM_BASE_URL=https://api.groq.com/openai/v1
+MODEL_DEFAULT=llama-3.3-70b-versatile
+MODEL_FAST=llama-3.1-8b-instant
+MODEL_SMART=llama-3.3-70b-versatile
+```
+
+### Nvidia NIM
+
+```env
+LLM_API_KEY=nvapi-your-key
+LLM_BASE_URL=https://integrate.api.nvidia.com/v1
+MODEL_DEFAULT=meta/llama-3.3-70b-instruct
+MODEL_FAST=meta/llama-3.1-8b-instruct
+MODEL_SMART=meta/llama-3.3-70b-instruct
+```
 
 ---
 
@@ -46,73 +89,60 @@ Claude Code CLI
 └─────────────────────────────────┘
     │  POST /v1/chat/completions  (OpenAI format)
     ▼
-Nvidia NIM API (integrate.api.nvidia.com)
+Cerebras / Groq / Nvidia NIM / any OpenAI-compatible API
 ```
 
 ---
 
-## Configuration
-
-All settings live in `.env` (copy from `.env.example`):
+## All Settings (`.env`)
 
 | Variable | Default | Description |
 |---|---|---|
-| `NVIDIA_API_KEY` | *required* | Your NIM API key |
-| `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | NIM endpoint |
+| `LLM_API_KEY` | *required* | Provider API key |
+| `LLM_BASE_URL` | Nvidia NIM | Provider endpoint |
 | `PORT` | `8082` | Local proxy port |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` |
-| `MAX_RETRIES` | `3` | Retries on 429 / 5xx |
-| `MODEL_DEFAULT` | `qwen/qwen2.5-coder-32b-instruct` | Sonnet requests |
+| `MAX_RETRIES` | `3` | Retries on 429/5xx |
+| `MODEL_DEFAULT` | `meta/llama-3.3-70b-instruct` | Sonnet requests |
 | `MODEL_FAST` | `meta/llama-3.1-8b-instruct` | Haiku requests |
 | `MODEL_SMART` | `meta/llama-3.3-70b-instruct` | Opus requests |
-| `MODEL_REASON` | `nvidia/llama-3.1-nemotron-70b-instruct-hf` | Reasoning |
 
----
-
-## Model Recommendations
-
-Claude Code sends tool calls constantly (Read, Edit, Bash, etc). Pick models that reliably support function calling:
-
-| Model | Strengths | Best for |
-|---|---|---|
-| `qwen/qwen2.5-coder-32b-instruct` | Code, tool calling | Default ✓ |
-| `meta/llama-3.3-70b-instruct` | General, reliable | Complex tasks |
-| `meta/llama-3.1-8b-instruct` | Speed | Simple tasks |
-| `nvidia/llama-3.1-nemotron-70b-instruct-hf` | Reasoning | Architecture |
+Legacy: `NVIDIA_API_KEY` and `NVIDIA_BASE_URL` still work as fallbacks.
 
 ---
 
 ## Troubleshooting
 
+**Slow tokens (< 50 tok/s)**
+- Switch to Cerebras or Groq — see [Provider Configuration](#provider-configuration) above
+- On Nvidia NIM: use `meta/llama-3.3-70b-instruct` not 397B+ models
+
+**429 / rate limit**
+- The proxy auto-retries with backoff
+- Groq free tier: 6k TPM — switch to Cerebras for higher limits
+
+**Tool calls not working**
+- Verify model supports function calling (not all do)
+- `LOG_LEVEL=DEBUG` shows raw provider responses
+
 **Port already in use**
 ```bash
 PORT=8083 ./start.sh
-# and update ANTHROPIC_BASE_URL accordingly
+# update ANTHROPIC_BASE_URL to match
 ```
 
-**401 / authentication error**
-- Check `NVIDIA_API_KEY` in `.env`
-- Verify at https://build.nvidia.com
-
-**429 / rate limit**
-- Free tier has limits (~40 req/min); the proxy auto-retries with backoff
-- Reduce concurrency or wait
-
-**Tool calls not working**
-- Try `MODEL_DEFAULT=meta/llama-3.3-70b-instruct` — more reliable for complex tool flows
-- Check `LOG_LEVEL=DEBUG` to see raw NIM responses
-
-**Claude Code can't connect**
-- Ensure `ANTHROPIC_BASE_URL` has no trailing slash
-- Health check: `curl http://127.0.0.1:8082/healthz`
+**Health check**
+```bash
+curl http://127.0.0.1:8082/healthz
+```
 
 ---
 
 ## Limitations
 
-- **No image / vision support** — NIM text models only; images are replaced with a notice
-- **Token counting is approximate** — `/v1/messages/count_tokens` estimates at 4 chars/token
-- **Free tier rate limits** — shared Nvidia infrastructure; add `MAX_RETRIES=5` if needed
+- No image/vision support — images replaced with a text notice
+- Token counting (`/v1/messages/count_tokens`) is estimated at 4 chars/token
+- Each provider has its own rate limits on the free tier
 
 ---
 
@@ -124,4 +154,4 @@ PORT=8083 ./start.sh
 | `miroljubspasic/llm-api-bridge` | Requires Go toolchain (not on most Macs), stub token counting |
 | LiteLLM proxy | ~800MB install, complex config |
 
-This proxy is ~400 lines of Python, requires Python 3.11+, and starts in under 5 seconds.
+This proxy is ~400 lines of Python, requires Python 3.11+, and starts in < 5 seconds.
