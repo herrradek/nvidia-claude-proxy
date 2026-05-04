@@ -14,6 +14,7 @@ os.environ.setdefault("NVIDIA_API_KEY", "test-fake-key")
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from proxy import (
     StreamTranslator,
+    _MODEL_DEFAULT,
     _anthropic_messages_to_openai,
     _anthropic_tool_choice_to_openai,
     _anthropic_tools_to_openai,
@@ -45,12 +46,11 @@ def test_to_text_empty():
 
 def test_resolve_known_model():
     result = _resolve_model("claude-3-5-sonnet-20241022")
-    assert result != "claude-3-5-sonnet-20241022"   # must be mapped to NIM id
+    assert result != "claude-3-5-sonnet-20241022"  # must be translated to provider model id
 
 def test_resolve_unknown_falls_back_to_default():
     result = _resolve_model("claude-unknown-9999")
-    # falls back to MODEL_DEFAULT
-    assert "/" in result  # NIM models always have org/name format
+    assert result == _MODEL_DEFAULT  # unknown aliases fall back to MODEL_DEFAULT
 
 
 # ─── message conversion ────────────────────────────────────────────────────────

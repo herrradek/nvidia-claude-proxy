@@ -146,6 +146,17 @@ async def _backoff(attempt: int) -> None:
     await asyncio.sleep(delay)
 
 
+async def _rate_limit_backoff(headers: httpx.Headers, attempt: int) -> None:
+    raw = headers.get("Retry-After", "")
+    try:
+        wait = max(float(raw), 5.0)
+    except (ValueError, TypeError):
+        # No Retry-After header — use progressive backoff: 30s, 60s, 90s …
+        wait = min(30.0 * (attempt + 1), 120.0)
+    log.warning("Rate limited (429) — waiting %.0fs before retry %d/%d", wait, attempt + 1, MAX_RETRIES)
+    await asyncio.sleep(wait)
+
+
 # ─── Request translation: Anthropic → OpenAI ───────────────────────────────────
 
 def _to_text(content: Any) -> str:
@@ -540,11 +551,10 @@ async def _do_request(oai_req: dict, original_model: str) -> JSONResponse:
             if attempt < MAX_RETRIES - 1:
                 await _backoff(attempt)
                 continue
-            return JSONResponse(status_code=503, content=_nim_error("overloaded_error", "Nvidia NIM timeout"))
+            return JSONResponse(status_code=503, content=_nim_error("overloaded_error", "Upstream provider timeout"))
 
         if resp.status_code == 429 and attempt < MAX_RETRIES - 1:
-            wait = float(resp.headers.get("Retry-After", 2 ** attempt))
-            await asyncio.sleep(wait)
+            await _rate_limit_backoff(resp.headers, attempt)
             continue
 
         if resp.status_code >= 500 and attempt < MAX_RETRIES - 1:
@@ -560,7 +570,7 @@ async def _do_request(oai_req: dict, original_model: str) -> JSONResponse:
         try:
             return JSONResponse(content=build_anthropic_response(resp.json(), original_model))
         except Exception as exc:
-            log.error("Failed to parse NIM response: %s", exc)
+            log.error("Failed to parse provider response: %s", exc)
             return JSONResponse(status_code=502, content=_nim_error("api_error", str(exc)))
 
     return JSONResponse(status_code=503, content=_nim_error("overloaded_error", "All retries exhausted"))
@@ -577,8 +587,7 @@ async def _do_stream(oai_req: dict, original_model: str) -> AsyncIterator[bytes]
             async with _client.stream("POST", url, json=oai_req, headers=_auth_headers()) as resp:
 
                 if resp.status_code == 429 and attempt < MAX_RETRIES - 1:
-                    wait = float(resp.headers.get("Retry-After", 2 ** attempt))
-                    await asyncio.sleep(wait)
+                    await _rate_limit_backoff(resp.headers, attempt)
                     continue
 
                 if resp.status_code != 200:
@@ -620,7 +629,7 @@ async def _do_stream(oai_req: dict, original_model: str) -> AsyncIterator[bytes]
             tr = StreamTranslator(msg_id, original_model)
             for et, ed in tr.start():
                 yield _sse(et, ed)
-            yield _sse("error", _nim_error("overloaded_error", "Connection timeout to Nvidia NIM"))
+            yield _sse("error", _nim_error("overloaded_error", "Connection timeout to upstream provider"))
             return
         except httpx.TimeoutException:
             if attempt < MAX_RETRIES - 1:
@@ -629,7 +638,7 @@ async def _do_stream(oai_req: dict, original_model: str) -> AsyncIterator[bytes]
             tr = StreamTranslator(msg_id, original_model)
             for et, ed in tr.start():
                 yield _sse(et, ed)
-            yield _sse("error", _nim_error("overloaded_error", "Nvidia NIM timed out"))
+            yield _sse("error", _nim_error("overloaded_error", "Upstream provider timed out"))
             return
 
     tr = StreamTranslator(msg_id, original_model)
